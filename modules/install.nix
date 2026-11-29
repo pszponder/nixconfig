@@ -5,8 +5,16 @@ let
     (host.extendModules {
       modules = [
         layout
-        {
+        ({ lib, ... }: {
+          swapDevices = lib.mkForce [
+            {
+              device = "/swapfile";
+              size = 256;
+            }
+          ];
           disko.tests = {
+            # Keep the VM test instrumentation's log level for workstation hosts.
+            extraConfig.boot.consoleLogLevel = lib.mkForce 7;
             extraConfig.specialisation.updated.configuration.environment.etc."install-test-generation".text =
               "updated";
             extraChecks = ''
@@ -22,7 +30,7 @@ let
               machine.succeed("grep -Fx updated /etc/install-test-generation && test -f /root/installation-persisted")
             '';
           };
-        }
+        })
       ];
     }).config.system.build.installTest;
 in
@@ -41,12 +49,6 @@ in
           mapper = host.config.disko.devices.disk.main.content.partitions.system.content.name;
         in
         {
-          swapDevices = lib.mkForce [
-            {
-              device = "/swapfile";
-              size = 256;
-            }
-          ];
           disko = {
             # The disko test installer creates this fixture on its temporary root.
             devices.disk.main.content.partitions.system.content.passwordFile = "/tmp/secret.key";
@@ -65,22 +67,24 @@ in
           };
         };
       testLayouts = {
-        kamigawa = encrypted;
-        tpx1 = encrypted;
+        luks = encrypted;
+        filesystem = _: { };
       };
       hosts = lib.filterAttrs (
         _: host: host.pkgs.stdenv.hostPlatform.system == system
       ) self.nixosConfigurations;
-      missing = lib.subtractLists (builtins.attrNames testLayouts) (builtins.attrNames hosts);
+      testForHost =
+        name: host:
+        let
+          partitionType = host.config.disko.devices.disk.main.content.partitions.system.content.type or "";
+          layout =
+            testLayouts.${partitionType}
+              or (throw "Choose an install test layout for ${name} in modules/install.nix");
+        in
+        lib.nameValuePair "${name}-install" (installTest host (layout host));
     in
     {
       packages.nixos-anywhere = pkgs.nixos-anywhere;
-      checks =
-        assert lib.assertMsg (
-          missing == [ ]
-        ) "Choose an install test layout in modules/install.nix for: ${lib.concatStringsSep ", " missing}";
-        lib.mapAttrs' (
-          name: host: lib.nameValuePair "${name}-install" (installTest host (testLayouts.${name} host))
-        ) hosts;
+      checks = lib.mapAttrs' testForHost hosts;
     };
 }

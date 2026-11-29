@@ -25,6 +25,10 @@ bootstrap *args:
 bootstrap-hardware host:
     bash scripts/bootstrap-hardware.sh "$1"
 
+# Prepare a new x86_64 UEFI dev host from a live installer or an SSH-accessible Linux system
+new-dev-host host target public_key scan_mode layout disk="":
+    bash scripts/new-dev-host.sh "$@"
+
 # Apply dotfiles from an existing checkout or clone the default repository
 bootstrap-dotfiles *args:
     bash scripts/bootstrap-dotfiles "$@"

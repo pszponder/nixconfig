@@ -11,17 +11,28 @@
 
 For an x86_64 UEFI mini PC on your LAN, use a dedicated host directory, wired Ethernet with a DHCP reservation, and SSH key access. Keep project toolchains in each repository’s development shell. For a hosted VM, use the provider-specific boot and storage guidance [below](#creating-a-cloud-host) and reuse the SSH and development setup here.
 
-1. **Boot the installer.** Back up the intended SSD and boot the [NixOS minimal ISO](https://nixos.org/download/) from USB in UEFI mode. At the live console, start SSH with `sudo systemctl start sshd` and put your laptop’s public key in the live user’s `~/.ssh/authorized_keys`. Use `ip -br address` to find the installer IP, then verify access and identify the drive from your laptop. Replace `INSTALLER_IP` with the address shown at the console.
+### Generate the host with Just
 
-   ```sh
-   host=devbox
-   target=nixos@INSTALLER_IP
-   ssh "$target" 'sudo -n true && test -d /sys/firmware/efi &&
-     lsblk -o NAME,SIZE,MODEL,SERIAL,TYPE,MOUNTPOINTS &&
-     ls -l /dev/disk/by-id/'
-   ```
+Once the target is reachable by SSH, run this from your controller checkout:
 
-2. **Create the host files.** Copy `default.nix` and `_disk.nix` from `kamigawa` into `modules/hosts/devbox/` and generate the new `_hardware-configuration.nix` using the [hardware scan commands](#desktop-walkthrough). Use the verified whole-drive ID in `default.nix`. Keep Disko, the disk layout, and the hardware import. Replace `workstation` and `gnome` with `common` and `piotr` for a headless server. Set `system.stateVersion` at first install and retain it on upgrades. For a UEFI server with DHCP, add these settings beside `networking.hostName`:
+```sh
+just new-dev-host devbox nixos@INSTALLER_IP ~/.ssh/id_ed25519.pub live encrypted
+```
+
+Use `live` with the NixOS USB or `kexec` with the existing Linux SSH account. The script asks before kexec because it interrupts the running OS. Choose `encrypted` for LUKS with a console passphrase on boot or `plain` for an unencrypted root. The script lists the target disks and asks for a whole-drive `/dev/disk/by-id/…` path. You can also pass that path as the final argument.
+
+Review the generated diff and stage `modules/hosts/devbox/`. After a kexec scan, use the temporary installer’s `root` account for the [disk and SSH checks](install.md#verify-the-selected-disk) and [installation](install.md#3-build-and-install). For a live scan, keep using the live installer account. The script prepares the host files. The separate install command erases the selected disk.
+
+### Define the host manually
+
+1. **Choose an installation path.** Back up the intended SSD before starting.
+
+   - **Existing Linux with SSH and working kexec:** Connect as root or as a user with passwordless sudo. Once you define the host, use the [SSH-only hardware scan](install.md#scan-hardware-over-ssh-with-kexec) to boot a temporary installer in RAM and capture its hardware configuration.
+   - **Blank drive or SSH-only prerequisites unavailable:** Boot a NixOS USB in UEFI mode and [enable SSH in the live installer](install.md#1-connect-to-the-target). Once you define the host, use the [live installer hardware scan](install.md#scan-hardware-from-a-live-installer).
+
+2. **Choose the disk layout.** The shared [LUKS layout](../modules/hosts/_encrypted-disk.nix) needs a console passphrase on every boot before regular SSH starts. If the server needs to reboot unattended, configure and test an early unlock method or choose a layout without LUKS. Review the swap size for the available disk space.
+
+3. **Define the host.** Set `host=devbox` in your controller shell and copy `kamigawa/default.nix` into `modules/hosts/devbox/`. For the template’s encrypted layout, also copy `kamigawa/_disk.nix` and rename the LUKS mapper to `devbox-crypt`. For another layout, supply its own `_disk.nix`. Keep the Disko, disk layout, and hardware imports. Use the [connection checks](install.md#1-connect-to-the-target) to identify the whole-drive ID and set it in `default.nix`. Replace `workstation` and `gnome` with `common` and `piotr` for a headless server. Add `basePackages` if you want the repo’s CLI tools, including `tmux` and `just`. Set `system.stateVersion` at first install and retain it on upgrades. For a UEFI server with DHCP, add these settings beside `networking.hostName`:
 
    ```nix
    boot.loader.systemd-boot.enable = true;
@@ -40,19 +51,9 @@ For an x86_64 UEFI mini PC on your LAN, use a dedicated host directory, wired Et
    };
    ```
 
-3. **Choose how the server boots.** The template’s LUKS layout needs a passphrase at the console before SSH starts. Keep the encrypted root layout and give the mapper a host-specific name such as `devbox-crypt`. For unattended reboot, configure and test an unlock method appropriate to the host. Review the swap size for the available disk space.
+4. **Scan, verify, and install.** Run the hardware scan for the path you chose in step 1. The [VM install checks](../modules/install.nix) select the test based on the root partition type. Follow the install guide to [verify the disk and SSH access](install.md#verify-the-selected-disk), [build and install](install.md#3-build-and-install), and [set Piotr’s password before rebooting](install.md#4-set-the-login-password-and-boot). **The install command erases the selected drive.**
 
-4. **Build and verify before installing.** From your laptop, stage the host files and check that the evaluated disk path matches the whole drive you identified:
-
-   ```sh
-   git add -- "modules/hosts/$host"
-   nix eval --raw ".#nixosConfigurations.$host.config.disko.devices.disk.main.device"
-   just build "$host"
-   ```
-
-   Add the host to `testLayouts` in [the install checks](../modules/install.nix). For the template’s LUKS layout, select `encrypted` and run `just install-test "$host"` to rehearse on a disposable VM disk. **`just install "$host" "$target"` erases the selected drive.** Run it after the build and the [remote disk and headless access checks](install.md#verify-the-selected-disk) succeed, then [set Piotr’s login password and boot from the SSD](install.md#4-set-the-login-password-and-boot).
-
-5. **Verify access and start developing.** Use the router’s DHCP reservation for a stable LAN address. Connect as `piotr`, run `sudo -v` to verify elevation, and reboot once more to check that the machine is reachable with the chosen unlock procedure. Use [`just deploy devbox piotr@DEVBOX_IP`](maintenance.md#update-an-existing-nixos-host-over-ssh) for later system updates. On the server, clone a project, run `tmux new -s dev`, and enter its shell with `nix develop` if it defines one. For a web app listening on the server’s loopback port 3000, run `ssh -L 3000:localhost:3000 piotr@DEVBOX_IP` from your laptop and open `http://localhost:3000`. For access away from home, use a private VPN and keep SSH off the router’s public port forwards.
+5. **Verify access and start developing.** Use the router’s DHCP reservation for a stable LAN address. Connect as `piotr`, run `sudo -v` to verify elevation, and reboot once more to check that the machine is reachable with the chosen unlock procedure. Use [`just deploy devbox piotr@DEVBOX_IP`](maintenance.md#update-an-existing-nixos-host-over-ssh) for later system updates. On the server, clone a project, optionally start a session with `tmux new -s dev` if you included `basePackages`, and enter its shell with `nix develop` if it defines one. For a web app listening on the server’s loopback port 3000, run `ssh -L 3000:localhost:3000 piotr@DEVBOX_IP` from your laptop and open `http://localhost:3000`. For access away from home, use a private VPN and keep SSH off the router’s public port forwards.
 
 ## Add a desktop
 
@@ -74,12 +75,9 @@ For a second desktop that should feel like the ThinkPad, start with `kamigawa` a
    ```sh
    host_dir="modules/hosts/$host"
    mkdir "$host_dir" && cp modules/hosts/kamigawa/{default,_disk}.nix "$host_dir/"
-   scan=$(mktemp)
-   ssh "$target" 'sudo -n nixos-generate-config --show-hardware-config --no-filesystems' > "$scan" &&
-     test -s "$scan" && cp "$scan" "$host_dir/_hardware-configuration.nix"
    ```
 
-   The scan supplies the new host’s hardware configuration. Disko declares the filesystems. If the machine is running Ubuntu and you prefer to install directly over SSH, the [installer walkthrough](install.md#first-installation-on-a-new-host) includes hardware generation during the transition to the temporary installer.
+   Use the [live installer hardware scan](install.md#scan-hardware-from-a-live-installer) to capture the new host’s drivers. If the machine already runs SSH-accessible Linux with working kexec, use the [SSH-only scan](install.md#scan-hardware-over-ssh-with-kexec).
 
 3. **Edit the new host's `default.nix`.** Replace Kamigawa’s disk identifier with the verified whole-drive path, such as `/dev/disk/by-id/…`. Give the mapper in `_disk.nix` a host-specific name. The [shared encrypted layout](../modules/hosts/_encrypted-disk.nix) defines the partitions, filesystems, and swap. Add desktop-only settings in the existing module block beside `networking.hostName`. For example, enable SSH there if you want to update the machine remotely. Replace the example text with the complete contents of your controller's public key file:
 
@@ -94,7 +92,7 @@ For a second desktop that should feel like the ThinkPad, start with `kamigawa` a
 
    Review the generated drivers and add settings for peripherals that actually exist, such as a discrete GPU requiring a particular driver. To change a feature for both desktops, edit the module they both import. To change only this desktop, edit its host directory.
 
-4. **Verify the selection before installing.** Add the host to `testLayouts` in [the install checks](../modules/install.nix), using `encrypted` for the template layout. Stage the new files so Nix can see them. Compare the evaluated device with the disk you identified in step 1. The VM test exercises formatting, LUKS unlock, boot and a generation switch. Physical GPU, network and peripheral support need a check on the actual desktop.
+4. **Verify the selection before installing.** Stage the new files so Nix can see them. Compare the evaluated device with the disk you identified in step 1. The VM test detects the template’s LUKS layout and exercises formatting, unlock, boot and a generation switch. Physical GPU, network and peripheral support need a check on the actual desktop.
 
    ```sh
    git add -- "$host_dir"

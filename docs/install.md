@@ -137,7 +137,7 @@ From the controller, substitute your target's actual IP and username:
 ```sh
 address=192.0.2.10
 target=ubuntu@$address    # use nixos@$address for a live ISO or USB
-ssh "$target" 'id -un; sudo -n true && lsblk -o NAME,PATH,SIZE,MODEL,TYPE,MOUNTPOINTS && ls -l /dev/disk/by-id/'
+ssh "$target" 'id -un; sudo -n true && lsblk -o NAME,PATH,SIZE,MODEL,SERIAL,TYPE,MOUNTPOINTS && ls -l /dev/disk/by-id/'
 ssh "$target" 'test -d /sys/firmware/efi && echo UEFI'
 ```
 
@@ -157,9 +157,27 @@ Set `host` once using the table. For a preconfigured host, proceed directly to t
 
 ### First installation on a new host
 
-Create the host directory and adapt its disk and boot settings for the actual machine. On a NixOS USB or ISO, follow the [hardware scan walkthrough](new-host.md#desktop-walkthrough) to capture the target's drivers with `--no-filesystems`. Disko supplies the mounts.
+Create the host directory and adapt its disk and boot settings for the actual machine. See [Add a remote development host](new-host.md#add-a-remote-development-host) for headless settings. Run the scan that matches how you reached the target.
 
-For a new target running Ubuntu with working kexec, create the host definition and disk layout first. From the controller, run only the kexec phase with hardware generation. This interrupts Ubuntu and starts a temporary installer in RAM. Disk partitioning comes later.
+#### Scan hardware from a live installer
+
+With `host` set to the new hostname and `target` set to the live installer’s SSH account, run from the controller:
+
+```sh
+scan=$(mktemp)
+ssh "$target" 'sudo -n nixos-generate-config --show-hardware-config --no-filesystems' > "$scan" &&
+  test -s "$scan" && cp "$scan" "modules/hosts/$host/_hardware-configuration.nix"
+```
+
+Disko supplies the mounts, so the scan uses `--no-filesystems`. Review the generated file and stage the host directory before evaluating or building it:
+
+```sh
+git add -- "modules/hosts/$host"
+```
+
+#### Scan hardware over SSH with kexec
+
+With `host` set to the new hostname and `target` set to the SSH account on the running Linux system, run only the kexec phase from the controller. This interrupts the running system and starts a temporary installer in RAM. Disk partitioning comes later.
 
 ```sh
 nix run .#nixos-anywhere -- --flake ".#$host" --target-host "$target" \
@@ -168,7 +186,7 @@ nix run .#nixos-anywhere -- --flake ".#$host" --target-host "$target" \
 target=root@$address
 ```
 
-Verify the temporary installer's SSH fingerprint at the console when reconnecting. For either discovery method, review the generated hardware file, then run `git add -- "modules/hosts/$host"` before evaluating or building the host.
+Verify the temporary installer's SSH fingerprint at the console when reconnecting. Review the generated hardware file, then run `git add -- "modules/hosts/$host"` before evaluating or building the host.
 
 ### Verify the selected disk
 
